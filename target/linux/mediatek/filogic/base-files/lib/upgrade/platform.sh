@@ -240,6 +240,7 @@ platform_do_upgrade() {
 	huasifei,wh3000r-nand|\
 	huasifei,ws1610|\
 	huasifei,ws1698|\
+	huasifei,ws3006|\
 	jiorouter,ax6000-jidu6101|\
 	jiorouter,ax6000-jidu6j01)
 		CI_UBIPART="ubi"
