@@ -243,7 +243,8 @@ platform_do_upgrade() {
 	huasifei,ws3006|\
 	huasifei,ws3009|\
 	jiorouter,ax6000-jidu6101|\
-	jiorouter,ax6000-jidu6j01)
+	jiorouter,ax6000-jidu6j01|\
+	vanconnect,dual-wan)
 		CI_UBIPART="ubi"
 		nand_do_upgrade "$1"
 		;;
