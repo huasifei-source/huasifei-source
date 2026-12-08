@@ -611,6 +611,32 @@ get_connect_status()
             fi
         done
     fi
+
+    # RNDIS/ECM/QMI data paths get their address via DHCP, while the AT PDP
+    # context may not expose an address (or the AT port may be busy).  Fall
+    # back to the actual network interface so the web UI reflects data state.
+    if [ "$connect_status" != "Yes" ] && [ -n "${config_section:-}" ]; then
+        local qm_iface=$(uci -q get qmodem.$config_section.alias)
+        if [ -z "$qm_iface" ] || [ "$qm_iface" = "-" ]; then
+            qm_iface="$config_section"
+        fi
+        local qm_dev=$(uci -q get network.$qm_iface.device)
+        [ -z "$qm_dev" ] && qm_dev=$(uci -q get network.$qm_iface.ifname)
+        if [ -z "$qm_dev" ]; then
+            local qm_cfg
+            for qm_cfg in $(uci -q show network | sed -n "s/^network\.\([^.=]*\)\.modem_config='$config_section'$/\1/p"); do
+                qm_dev=$(uci -q get network.$qm_cfg.device)
+                [ -z "$qm_dev" ] && qm_dev=$(uci -q get network.$qm_cfg.ifname)
+                [ -n "$qm_dev" ] && break
+            done
+        fi
+        if [ -n "$qm_dev" ] && ip -4 addr show dev "$qm_dev" 2>/dev/null | grep -q 'inet '; then
+            connect_status="Yes"
+        elif [ -n "$qm_dev" ] && ip -6 addr show dev "$qm_dev" 2>/dev/null | grep -q 'inet6 .*scope global'; then
+            connect_status="Yes"
+        fi
+    fi
+
     add_plain_info_entry "connect_status" "$connect_status" "Connect Status"
 }
 
