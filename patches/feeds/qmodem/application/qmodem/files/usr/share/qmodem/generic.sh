@@ -546,11 +546,91 @@ get_rat()
     echo "${rat}"
 }
 
+# Accept an IPv4 field on its own or in EC20's combined "IPv4,IPv6" reply.
+get_cgpaddr_ipv4()
+{
+    printf '%s\n' "$1" | awk -F, '
+        /^[[:space:]]*\+CGPADDR:/ {
+            for (i = 2; i <= NF; i++) {
+                address = $i
+                gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", address)
+                if (split(address, octets, /[.]/) != 4)
+                    continue
+                for (j = 1; j <= 4; j++)
+                    if (octets[j] !~ /^[0-9]+$/ || length(octets[j]) > 3 || octets[j] + 0 > 255)
+                        break
+                if (j == 5 && octets[1] + octets[2] + octets[3] + octets[4] > 0) {
+                    print address
+                    exit
+                }
+            }
+        }'
+}
+
+qmodem_is_ec20()
+{
+    [ -n "$1" ] || return 1
+    case "$(uci -q get "qmodem.$1.name")" in
+        ec20|ec20f) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+qmodem_ec20_wan_ready()
+{
+    local device="$1" family
+    [ -n "$device" ] && [ "$(cat "/sys/class/net/$device/carrier" 2>/dev/null)" = "1" ] || return 1
+
+    for family in 4 6; do
+        ip "-$family" addr show dev "$device" scope global 2>/dev/null \
+            | grep -E '^[[:space:]]*inet6?[[:space:]]' \
+            | grep -qvE '[[:space:]](tentative|dadfailed)([[:space:]]|$)' || continue
+        ip "-$family" route show table all dev "$device" 2>/dev/null \
+            | grep -qE '^(default|0\.0\.0\.0/0|::/0)([[:space:]]|$)' && return 0
+    done
+    return 1
+}
+
 #获取连接状态
 #return raw data
 get_connect_status()
 {
     connect_status="No"
+    if qmodem_is_ec20 "${config_section:-}"; then
+        local serving_state device pdp_state
+        serving_state=$(at "$at_port" 'AT+QENG="servingcell"' | awk -F '"' '
+            /^\+QENG:/ && $2 == "servingcell" { print $4; exit }')
+        # NOCONN and CONNECT both indicate registration in Quectel's response.
+        case "$serving_state" in
+            NOCONN|CONNECT) ;;
+            SEARCH|LIMSRV)
+                add_plain_info_entry "connect_status" "$connect_status" "Connect Status"
+                return
+                ;;
+            *)
+                connect_status="Unknown"
+                add_plain_info_entry "connect_status" "$connect_status" "Connect Status"
+                return
+                ;;
+        esac
+        if [ "$(uci -q get "qmodem.$config_section.en_bridge")" != "1" ]; then
+            device=$(uci -q get "qmodem.$config_section.network")
+            if qmodem_ec20_wan_ready "$device"; then
+                pdp_state=$(at "$at_port" 'AT+CGACT?' | awk -F '[,:]' -v cid="${pdp_index:-1}" '
+                    /^\+CGACT:/ && $2 == cid && $3 ~ /^[[:space:]]*[01][[:space:]]*$/ {
+                        print $3 + 0
+                        exit
+                    }')
+                case "$pdp_state" in
+                    1) connect_status="Yes" ;;
+                    0) ;;
+                    *) connect_status="Unknown" ;;
+                esac
+            fi
+            add_plain_info_entry "connect_status" "$connect_status" "Connect Status"
+            return
+        fi
+    fi
     driver=$(get_driver)
     if [ "$driver" = "mtk_pcie" ]; then
         mbim_port=$(echo "$at_port" | sed 's/at/mbim/g')
@@ -596,12 +676,7 @@ get_connect_status()
                         result=$(echo "$result" | sed "s/$v6dec//")
                     fi
                 fi
-                ipv4=$(echo $result | grep -oE "\b([0-9]{1,3}\.){3}[0-9]{1,3}\b")
-                disallow_ipv4="0.0.0.0"
-                #remove the disallow ip
-                if [ "$ipv4" == "$disallow_ipv4" ];then
-                    ipv4=""
-                fi
+                ipv4=$(get_cgpaddr_ipv4 "$result")
             fi
             if [ -n "$ipv4" ] || [ -n "$ipv6" ];then
                 connect_status="Yes"
