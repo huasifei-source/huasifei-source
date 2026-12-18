@@ -23,7 +23,10 @@ define KernelPackage/qmi_wwan_q
 	CONFIG_USB_NET_DRIVERS \
 	CONFIG_USB_WDM
   FILES:=$(PKG_BUILD_DIR)/qmi_wwan_q.ko
-  AUTOLOAD:=$(call AutoLoad,81,qmi_wwan_q)
+  # Keep the selected vendor driver ahead of the generic boot probe when both ship.
+  AUTOLOAD:=$(call AutoLoad,81,qmi_wwan_q,$(and \
+	$(filter y,$(CONFIG_PACKAGE_luci-app-qmodem_INCLUDE_vendor-qmi-wwan)),\
+	$(filter y,$(CONFIG_PACKAGE_kmod-usb-net-qmi-wwan))))
 endef
 
 define KernelPackage/qmi_wwan_q/description
