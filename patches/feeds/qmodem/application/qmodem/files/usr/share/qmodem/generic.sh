@@ -578,15 +578,36 @@ qmodem_is_ec20()
 
 qmodem_ec20_wan_ready()
 {
-    local device="$1" family
-    [ -n "$device" ] && [ "$(cat "/sys/class/net/$device/carrier" 2>/dev/null)" = "1" ] || return 1
+    local section="$1" name iface owner status device family
+    name=$(uci -q get "qmodem.$section.alias")
+    if [ -z "$name" ] || [ "$name" = "-" ]; then
+        name="$section"
+    fi
 
-    for family in 4 6; do
-        ip "-$family" addr show dev "$device" scope global 2>/dev/null \
-            | grep -E '^[[:space:]]*inet6?[[:space:]]' \
-            | grep -qvE '[[:space:]](tentative|dadfailed)([[:space:]]|$)' || continue
-        ip "-$family" route show table all dev "$device" 2>/dev/null \
-            | grep -qE '^(default|0\.0\.0\.0/0|::/0)([[:space:]]|$)' && return 0
+    # USB mode changes can expose multiple netdevs for the same modem.
+    # netifd identifies the device carrying each routed interface.
+    for iface in "$name" "${name}v6"; do
+        owner=$(uci -q get "network.$iface.modem_config")
+        [ -z "$owner" ] || [ "$owner" = "$section" ] || continue
+        status=$(ubus call "network.interface.$iface" status 2>/dev/null) || continue
+        [ "$(jsonfilter -s "$status" -e '@.up')" = "true" ] || continue
+        [ "$(jsonfilter -s "$status" -e '@.pending')" != "true" ] || continue
+        device=$(jsonfilter -s "$status" -e '@.l3_device')
+        [ -n "$device" ] || device=$(jsonfilter -s "$status" -e '@.device')
+        [ -n "$device" ] && [ "$(cat "/sys/class/net/$device/carrier" 2>/dev/null)" = "1" ] || continue
+
+        for family in 4 6; do
+            ip "-$family" route show table all dev "$device" 2>/dev/null \
+                | grep -qE '^(default|0\.0\.0\.0/0|::/0)([[:space:]]|$)' || continue
+            if ip "-$family" addr show dev "$device" scope global 2>/dev/null \
+                | grep -E '^[[:space:]]*inet6?[[:space:]]' \
+                | grep -qvE '[[:space:]](tentative|dadfailed)([[:space:]]|$)'; then
+                return 0
+            fi
+            if [ "$family" = "6" ] && [ -n "$(jsonfilter -s "$status" -e '@["ipv6-prefix"][0].address')" ]; then
+                return 0
+            fi
+        done
     done
     return 1
 }
@@ -597,7 +618,7 @@ get_connect_status()
 {
     connect_status="No"
     if qmodem_is_ec20 "${config_section:-}"; then
-        local serving_state device pdp_state
+        local serving_state pdp_state
         serving_state=$(at "$at_port" 'AT+QENG="servingcell"' | awk -F '"' '
             /^\+QENG:/ && $2 == "servingcell" { print $4; exit }')
         # NOCONN and CONNECT both indicate registration in Quectel's response.
@@ -614,8 +635,7 @@ get_connect_status()
                 ;;
         esac
         if [ "$(uci -q get "qmodem.$config_section.en_bridge")" != "1" ]; then
-            device=$(uci -q get "qmodem.$config_section.network")
-            if qmodem_ec20_wan_ready "$device"; then
+            if qmodem_ec20_wan_ready "$config_section"; then
                 pdp_state=$(at "$at_port" 'AT+CGACT?' | awk -F '[,:]' -v cid="${pdp_index:-1}" '
                     /^\+CGACT:/ && $2 == cid && $3 ~ /^[[:space:]]*[01][[:space:]]*$/ {
                         print $3 + 0
