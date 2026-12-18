@@ -620,20 +620,41 @@ get_connect_status()
         if [ -z "$qm_iface" ] || [ "$qm_iface" = "-" ]; then
             qm_iface="$config_section"
         fi
-        local qm_dev=$(uci -q get network.$qm_iface.device)
-        [ -z "$qm_dev" ] && qm_dev=$(uci -q get network.$qm_iface.ifname)
-        if [ -z "$qm_dev" ]; then
-            local qm_cfg
-            for qm_cfg in $(uci -q show network | sed -n "s/^network\.\([^.=]*\)\.modem_config='$config_section'$/\1/p"); do
-                qm_dev=$(uci -q get network.$qm_cfg.device)
-                [ -z "$qm_dev" ] && qm_dev=$(uci -q get network.$qm_cfg.ifname)
-                [ -n "$qm_dev" ] && break
-            done
-        fi
-        if [ -n "$qm_dev" ] && ip -4 addr show dev "$qm_dev" 2>/dev/null | grep -q 'inet '; then
-            connect_status="Yes"
-        elif [ -n "$qm_dev" ] && ip -6 addr show dev "$qm_dev" 2>/dev/null | grep -q 'inet6 .*scope global'; then
-            connect_status="Yes"
+
+        # Prefer netifd status so both IPv4 and IPv6 (including a delegated
+        # IPv6 prefix) are considered.
+        local qm_i qm_status qm_up qm_addr
+        for qm_i in "$qm_iface" "${qm_iface}v6"; do
+            qm_status=$(ubus call network.interface.$qm_i status 2>/dev/null)
+            [ -n "$qm_status" ] || continue
+            qm_up=$(echo "$qm_status" | jsonfilter -e '@.up' 2>/dev/null)
+            [ "$qm_up" = "true" ] || continue
+            qm_addr=$(echo "$qm_status" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
+            [ -n "$qm_addr" ] || qm_addr=$(echo "$qm_status" | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null)
+            [ -n "$qm_addr" ] || qm_addr=$(echo "$qm_status" | jsonfilter -e '@["ipv6-prefix"][0].address' 2>/dev/null)
+            if [ -n "$qm_addr" ]; then
+                connect_status="Yes"
+                break
+            fi
+        done
+
+        # Fallback for setups where netifd has no matching interface entry.
+        if [ "$connect_status" != "Yes" ]; then
+            local qm_dev=$(uci -q get network.$qm_iface.device)
+            [ -z "$qm_dev" ] && qm_dev=$(uci -q get network.$qm_iface.ifname)
+            if [ -z "$qm_dev" ]; then
+                local qm_cfg
+                for qm_cfg in $(uci -q show network | sed -n "s/^network\.\([^.=]*\)\.modem_config='$config_section'$/\1/p"); do
+                    qm_dev=$(uci -q get network.$qm_cfg.device)
+                    [ -z "$qm_dev" ] && qm_dev=$(uci -q get network.$qm_cfg.ifname)
+                    [ -n "$qm_dev" ] && break
+                done
+            fi
+            if [ -n "$qm_dev" ] && ip -4 addr show dev "$qm_dev" 2>/dev/null | grep -q 'inet '; then
+                connect_status="Yes"
+            elif [ -n "$qm_dev" ] && ip -6 addr show dev "$qm_dev" 2>/dev/null | grep -q 'inet6 .*scope global'; then
+                connect_status="Yes"
+            fi
         fi
     fi
 
